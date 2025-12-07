@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>IQC Glucometer System (Absolute Range)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<!-- xlsx for Excel export -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<!-- jsPDF for PDF export -->
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+  :root{--bg:#f4f6fb;--card:#fff;--accent:#1f6feb}
+  body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;background:var(--bg);color:#222}
+  header{background:linear-gradient(90deg,#ffffff, #eef3ff);padding:12px 18px;box-shadow:0 1px 0 rgba(0,0,0,0.05)}
+  .wrap{max-width:1100px;margin:18px auto;padding:16px}
+  .grid{display:grid;grid-template-columns:360px 1fr;gap:16px}
+  .card{background:var(--card);padding:14px;border-radius:10px;box-shadow:0 6px 18px rgba(20,30,50,0.06)}
+  label{display:block;margin-top:8px;font-weight:600;font-size:13px}
+  input,select,button{width:100%;padding:8px 10px;border-radius:6px;border:1px solid #d6dbe9;margin-top:6px}
+  button.primary{background:var(--accent);color:#fff;border:none;cursor:pointer}
+  .small{padding:6px;border-radius:6px;font-size:13px}
+  table{width:100%;border-collapse:collapse;margin-top:10px}
+  th,td{padding:8px;border-bottom:1px solid #eef0f6;text-align:left;font-size:13px}
+  .muted{color:#6b7280;font-size:13px}
+  .row{display:flex;gap:8px}
+  .center{text-align:center}
+  .status-pass{color:green;font-weight:700}
+  .status-fail{color:red;font-weight:700}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+  .stat-box{background:#fbfdff;padding:8px;border-radius:8px;border:1px solid #eef3ff;min-width:120px}
+  .actions{display:flex;gap:8px;margin-top:12px}
+  .login-card{max-width:420px;margin:60px auto}
+  @media (max-width:900px){.grid{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <strong>IQC Glucometer System — Absolute Range Mode</strong>
+    <div class="muted">Pass if QC value is between <strong>15</strong> and <strong>20</strong> (inclusive) by default.</div>
+  </div>
+</header>
+
+<div class="wrap" id="mainWrap" style="display:none">
+  <div class="grid">
+    <!-- LEFT: Controls -->
+    <div class="card" id="leftPanel">
+      <h3>Meters</h3>
+      <div id="meterList" class="muted">No meters yet. Add one below.</div>
+
+      <label>Meter Name</label>
+      <input id="meterName" placeholder="e.g., i-SensCare Sens Dual Meter">
+      <label>Brand / Serial (optional)</label>
+      <input id="meterBrand">
+      <div class="actions">
+        <button class="primary" onclick="addMeter()">Add Meter</button>
+        <button onclick="clearAll()" class="small">Clear All Data</button>
+      </div>
+
+      <hr style="margin:14px 0">
+
+      <h3>New Entry</h3>
+      <label>Meter</label>
+      <select id="selMeter"></select>
+
+      <label>Date</label>
+      <input type="date" id="entryDate">
+
+      <label>Control Level</label>
+      <select id="controlLevel">
+        <option>Low</option>
+        <option>High</option>
+      </select>
+
+      <label>QC Value</label>
+      <input id="qcValue" type="number" step="any" placeholder="e.g., 16.5">
+
+      <div style="margin-top:10px">
+        <div class="muted">Pass range (absolute)</div>
+        <div class="row">
+          <input id="passMin" type="number" step="any" value="15" placeholder="Min">
+          <input id="passMax" type="number" step="any" value="20" placeholder="Max">
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:6px">Values &le; max and &ge; min are PASS; others are FAIL.</div>
+      </div>
+
+      <div class="actions">
+        <button class="primary" onclick="addEntry()">Save Entry</button>
+        <button onclick="bulkImport()" class="small">Bulk Import (CSV)</button>
+      </div>
+
+      <hr style="margin:14px 0">
+
+      <h3>Export / Print</h3>
+      <div class="actions">
+        <button onclick="exportExcel()" class="small">Export Excel</button>
+        <button onclick="exportPDF()" class="small">Export PDF</button>
+        <button onclick="printReport()" class="small">Print</button>
+      </div>
+
+    </div>
+
+    <!-- RIGHT: Dashboard -->
+    <div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <h2 id="viewTitle">Select a meter to see IQC</h2>
+            <div class="muted" id="meterMeta"></div>
+          </div>
+          <div>
+            <div class="muted">Logged in as <strong id="userLabel"></strong></div>
+            <button onclick="logout()" class="small">Logout</button>
+          </div>
+        </div>
+
+        <div style="margin-top:12px">
+          <label>Filter meter</label>
+          <select id="viewMeter" onchange="refreshView()"></select>
+        </div>
+
+        <div style="display:flex;gap:12px;margin-top:12px;flex-wrap:wrap">
+          <div style="flex:1" class="card">
+            <h4>Recent Entries</h4>
+            <table id="entriesTable">
+              <thead><tr><th>Date</th><th>Control</th><th>Value</th><th>Result</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div style="flex:1" class="card">
+            <h4>Stats</h4>
+            <div class="stats" id="statsBoxes">
+              <div class="stat-box"><div class="muted">Count</div><div id="statCount">0</div></div>
+              <div class="stat-box"><div class="muted">Mean</div><div id="statMean">-</div></div>
+              <div class="stat-box"><div class="muted">SD</div><div id="statSD">-</div></div>
+              <div class="stat-box"><div class="muted">CV (%)</div><div id="statCV">-</div></div>
+              <div class="stat-box"><div class="muted">Status</div><div id="statStatus">-</div></div>
+            </div>
+            <div class="muted" style="margin-top:8px">PASS rule: value between <span id="displayMin">15</span> and <span id="displayMax">20</span> → PASS</div>
+          </div>
+        </div>
+
+        <div style="margin-top:18px" class="card">
+          <h4>Levey-Jennings Chart</h4>
+          <canvas id="ljChart" height="250"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- SIMPLE LOGIN -->
+<div id="loginWrap" class="login-card card" style="display:none">
+  <h2>Login</h2>
+  <label>Username</label>
+  <input id="loginUser" placeholder="admin">
+  <label>Password</label>
+  <input id="loginPass" type="password" placeholder="admin">
+  <div class="actions" style="margin-top:12px">
+    <button class="primary" onclick="login()">Login</button>
+    <button onclick="fillDemo()" class="small">Fill Demo Data</button>
+  </div>
+  <div style="margin-top:10px" class="muted">Default demo credentials: <strong>admin / admin</strong></div>
+</div>
+
+<script>
+/* Basic local DB (localStorage) */
+const STORAGE_KEY = 'iqc_system_abs_v1';
+const DEFAULTS = { meters: [], entries: [], users: [{user:'admin',pass:'admin',label:'Admin'}] };
+
+function loadStore(){
+  let s = localStorage.getItem(STORAGE_KEY);
+  if(!s){ localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULTS)); return DEFAULTS; }
+  try { return JSON.parse(s); } catch(e){ localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULTS)); return DEFAULTS; }
+}
+function saveStore(store){ localStorage.setItem(STORAGE_KEY, JSON.stringify(store)); }
+
+let store = loadStore();
+let currentUser = null;
+let chart = null;
+
+/* Auth */
+function showLogin(){ document.getElementById('loginWrap').style.display='block'; document.getElementById('mainWrap').style.display='none'; }
+function showMain(){ document.getElementById('loginWrap').style.display='none'; document.getElementById('mainWrap').style.display='block'; }
+function login(){
+  const u = document.getElementById('loginUser').value.trim();
+  const p = document.getElementById('loginPass').value;
+  const found = store.users.find(x => x.user===u && x.pass===p);
+  if(found){ currentUser = found; document.getElementById('userLabel').innerText = found.label || found.user; showMain(); initUI(); }
+  else alert('Invalid credentials.');
+}
+function logout(){ currentUser=null; showLogin(); }
+
+/* Initialization */
+function initUI(){
+  refreshMeterLists();
+  document.getElementById('entryDate').valueAsDate = new Date();
+  document.getElementById('passMin').addEventListener('change', ()=>{ document.getElementById('displayMin').innerText = document.getElementById('passMin').value; refreshView();});
+  document.getElementById('passMax').addEventListener('change', ()=>{ document.getElementById('displayMax').innerText = document.getElementById('passMax').value; refreshView();});
+  refreshView();
+}
+
+/* Meters */
+function addMeter(){
+  const name = document.getElementById('meterName').value.trim();
+  const brand = document.getElementById('meterBrand').value.trim();
+  if(!name){ alert('Meter name required'); return; }
+  const id = 'm'+Date.now();
+  store.meters.push({id,name,brand});
+  saveStore(store);
+  document.getElementById('meterName').value=''; document.getElementById('meterBrand').value='';
+  refreshMeterLists();
+  alert('Meter added.');
+}
+function refreshMeterLists(){
+  const sel = document.getElementById('selMeter');
+  const view = document.getElementById('viewMeter');
+  const list = document.getElementById('meterList');
+  sel.innerHTML=''; view.innerHTML='';
+  if(store.meters.length===0){ list.innerHTML = '<div class="muted">No meters saved</div>'; return; }
+  list.innerHTML = '';
+  store.meters.forEach(m=>{
+    const div = document.createElement('div');
+    div.style.padding='8px 0';
+    div.innerHTML = `<strong>${m.name}</strong><div class="muted">${m.brand || ''}</div>`;
+    list.appendChild(div);
+    const op = document.createElement('option'); op.value = m.id; op.text = m.name; sel.appendChild(op);
+    const op2 = document.createElement('option'); op2.value = m.id; op2.text = m.name; view.appendChild(op2);
+  });
+}
+
+/* Entries */
+function addEntry(){
+  const meterId = document.getElementById('selMeter').value;
+  const date = document.getElementById('entryDate').value;
+  const control = document.getElementById('controlLevel').value;
+  const valueRaw = document.getElementById('qcValue').value;
+  if(!meterId || !date || !valueRaw){ alert('Please select meter, date and value.'); return; }
+  const value = parseFloat(valueRaw);
+  const id = 'e'+Date.now();
+  store.entries.push({id,meterId,date,control,value});
+  saveStore(store);
+  document.getElementById('qcValue').value='';
+  refreshView();
+}
+
+/* Bulk import (CSV) */
+function bulkImport(){
+  const csv = prompt('Paste CSV lines: date(YYYY-MM-DD),meterName,control,value  — one per line');
+  if(!csv) return;
+  const lines = csv.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  let added = 0;
+  for(const l of lines){
+    const cols = l.split(',').map(c=>c.trim());
+    if(cols.length<4) continue;
+    const [date,meterName,control,value] = cols;
+    let meter = store.meters.find(m=>m.name===meterName);
+    if(!meter){
+      meter = {id:'m'+Date.now()+Math.floor(Math.random()*1000),name:meterName,brand:''};
+      store.meters.push(meter);
+    }
+    store.entries.push({id:'e'+Date.now()+Math.floor(Math.random()*1000),meterId:meter.id,date,control,value:parseFloat(value)});
+    added++;
+  }
+  saveStore(store);
+  refreshMeterLists();
+  refreshView();
+  alert(`${added} entries imported.`);
+}
+
+/* Stats & Rules */
+function refreshView(){
+  if(store.meters.length===0){ document.getElementById('viewTitle').innerText='No meters yet'; return; }
+  const meterId = document.getElementById('viewMeter').value || store.meters[0].id;
+  const meter = store.meters.find(m=>m.id===meterId);
+  document.getElementById('viewTitle').innerText = meter ? meter.name : 'Select a meter';
+  document.getElementById('meterMeta').innerText = meter && meter.brand ? `Brand / Serial: ${meter.brand}` : '';
+  document.getElementById('selMeter').value = meterId;
+
+  const controlFilter = document.getElementById('controlLevel').value;
+  const passMin = parseFloat(document.getElementById('passMin').value);
+  const passMax = parseFloat(document.getElementById('passMax').value);
+
+  const entries = store.entries.filter(e=>e.meterId===meterId && e.control===controlFilter)
+                 .sort((a,b)=> new Date(b.date)-new Date(a.date));
+  const tbody = document.querySelector('#entriesTable tbody');
+  tbody.innerHTML='';
+  entries.forEach(e=>{
+    const tr = document.createElement('tr');
+    const status = determinePassFailAbs(e.value, passMin, passMax);
+    tr.innerHTML = `<td>${e.date}</td><td>${e.control}</td><td>${e.value}</td><td class="${status==='PASS'?'status-pass':'status-fail'}">${status}</td>`;
+    tbody.appendChild(tr);
+  });
+
+  const stats = computeStatsFor(meterId, controlFilter);
+  document.getElementById('statCount').innerText = stats.n || 0;
+  document.getElementById('statMean').innerText = isFinite(stats.mean) ? stats.mean.toFixed(3) : '-';
+  document.getElementById('statSD').innerText = isFinite(stats.sd) ? stats.sd.toFixed(3) : '-';
+  document.getElementById('statCV').innerText = isFinite(stats.cv) ? stats.cv.toFixed(2) : '-';
+
+  // For overall status show last entry pass/fail
+  const lastEntry = entries[0];
+  let overallStatus = '-';
+  if(lastEntry){
+    overallStatus = determinePassFailAbs(lastEntry.value, passMin, passMax);
+  }
+  document.getElementById('statStatus').innerText = overallStatus;
+
+  drawLJChart(meterId, controlFilter);
+}
+
+/* compute mean, sd, cv */
+function computeStatsFor(meterId, control){
+  const arr = store.entries.filter(e=>e.meterId===meterId && e.control===control).map(e=>Number(e.value)).filter(v=>isFinite(v));
+  const n = arr.length;
+  if(n===0) return {n:0,mean:NaN,sd:NaN,cv:NaN};
+  const mean = arr.reduce((a,b)=>a+b,0)/n;
+  let sd = 0;
+  if(n>1){
+    const varsum = arr.reduce((s,x)=> s + Math.pow(x-mean,2), 0) / (n-1);
+    sd = Math.sqrt(varsum);
+  } else sd = 0;
+  const cv = mean!==0 ? (sd/mean)*100 : NaN;
+  return {n,mean,sd,cv,values:arr};
+}
+
+/* absolute pass/fail */
+function determinePassFailAbs(value, min, max){
+  if(!isFinite(value) || !isFinite(min) || !isFinite(max)) return 'UNKNOWN';
+  if(value >= min && value <= max) return 'PASS';
+  return 'FAIL';
+}
+
+/* Chart */
+function drawLJChart(meterId, control){
+  const dataEntries = store.entries.filter(e=>e.meterId===meterId && e.control===control)
+                         .sort((a,b)=> new Date(a.date) - new Date(b.date)).slice(-60);
+  const labels = dataEntries.map(e=>e.date);
+  const dataVals = dataEntries.map(e=>e.value);
+
+  const stats = computeStatsFor(meterId, control);
+  const passMin = parseFloat(document.getElementById('passMin').value);
+  const passMax = parseFloat(document.getElementById('passMax').value);
+  const mean = isFinite(stats.mean) ? stats.mean : (dataVals.length? dataVals.reduce((a,b)=>a+b,0)/dataVals.length : 0);
+  const sd = isFinite(stats.sd) ? stats.sd : 0;
+
+  const ctx = document.getElementById('ljChart').getContext('2d');
+  if(chart) chart.destroy();
+
+  // create lines for passMin & passMax as horizontal lines
+  const datasets = [
+    {
+      label: 'Pass Max',
+      data: labels.map(()=> passMax),
+      borderDash: [6,6],
+      borderColor:'#2ecc71',
+      borderWidth:1,
+      pointRadius:0
+    },
+    {
+      label: 'Pass Min',
+      data: labels.map(()=> passMin),
+      borderDash: [6,6],
+      borderColor:'#2ecc71',
+      borderWidth:1,
+      pointRadius:0
+    },
+    {
+      label: 'QC value',
+      data: dataVals,
+      tension: 0.2,
+      pointRadius: 6,
+      showLine: true,
+      borderWidth: 2
+    }
+  ];
+
+  chart = new Chart(ctx, {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      maintainAspectRatio:false,
+      scales: {
+        x:{ title:{display:true, text:'Date'} },
+        y:{ title:{display:true, text:'QC Value'} }
+      },
+      plugins:{
+        legend:{display:true, position:'top'},
+        tooltip:{mode:'index', intersect:false}
+      }
+    }
+  });
+}
+
+/* Export Excel */
+function exportExcel(){
+  const meterId = document.getElementById('viewMeter').value || (store.meters[0] && store.meters[0].id);
+  const control = document.getElementById('controlLevel').value;
+  const meter = store.meters.find(m=>m.id===meterId);
+  const rows = store.entries.filter(e=>e.meterId===meterId && e.control===control)
+             .sort((a,b)=> new Date(a.date)-new Date(b.date))
+             .map(e=>({Date:e.date,Control:e.control,Value:e.value}));
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'IQC');
+  const filename = `${meter ? meter.name.replace(/\s+/g,'_') : 'meter'}_${control}_IQC.xlsx`;
+  XLSX.writeFile(wb, filename);
+}
+
+/* Export PDF */
+async function exportPDF(){
+  const { jsPDF } = window.jspdf;
+  const meterId = document.getElementById('viewMeter').value || (store.meters[0] && store.meters[0].id);
+  const control = document.getElementById('controlLevel').value;
+  const meter = store.meters.find(m=>m.id===meterId);
+  const doc = new jsPDF({unit:'pt',format:'a4'});
+  const title = `${meter ? meter.name : 'Meter'} — IQC Report (${control})`;
+  doc.setFontSize(14); doc.text(title,40,40);
+  const stats = computeStatsFor(meterId, control);
+  doc.setFontSize(11);
+  doc.text(`Count: ${stats.n || 0}`,40,70);
+  doc.text(`Mean: ${isFinite(stats.mean)?stats.mean.toFixed(3):'-'}`,140,70);
+  doc.text(`SD: ${isFinite(stats.sd)?stats.sd.toFixed(3):'-'}`,260,70);
+  doc.text(`CV(%): ${isFinite(stats.cv)?stats.cv.toFixed(2):'-'}`,360,70);
+
+  const canvas = document.getElementById('ljChart');
+  const imgData = canvas.toDataURL('image/png',1.0);
+  doc.addImage(imgData,'PNG',40,90,520,260);
+
+  const rows = store.entries.filter(e=>e.meterId===meterId && e.control===control)
+             .sort((a,b)=> new Date(b.date)-new Date(a.date)).slice(0,30);
+  let y = 370;
+  doc.setFontSize(10); doc.text('Recent entries (newest first):',40,y);
+  y += 14;
+  rows.forEach(r=>{
+    if(y>740){ doc.addPage(); y=40; }
+    doc.text(`${r.date}  |  ${r.control}  |  ${r.value}`, 40, y);
+    y+=12;
+  });
+
+  const filename = `${meter ? meter.name.replace(/\s+/g,'_') : 'meter'}_${control}_IQC.pdf`;
+  doc.save(filename);
+}
+
+/* Print */
+function printReport(){ window.print(); }
+
+/* Utilities */
+function clearAll(){
+  if(!confirm('Clear ALL saved meters & entries? This cannot be undone.')) return;
+  store = JSON.parse(JSON.stringify(DEFAULTS));
+  saveStore(store);
+  refreshMeterLists();
+  refreshView();
+  alert('Cleared');
+}
+
+/* Demo */
+function fillDemo(){
+  if(store.meters.length>0 && !confirm('Add demo data in addition to existing?')) return;
+  const m1 = {id:'m1001', name:'i-SensCare Sens Dual', brand:'i-Sens / S/N 12345'};
+  store.meters.push(m1);
+  const today = new Date();
+  const mk = d=> d.toISOString().slice(0,10);
+  for(let i=20;i>=1;i--){
+    const d = new Date(); d.setDate(today.getDate()-i);
+    store.entries.push({id:'e'+Date.now()+i,meterId:m1.id,date:mk(d),control:'Low',value:(15 + Math.random()*4).toFixed(2)});
+    store.entries.push({id:'e'+(Date.now()+i*2),meterId:m1.id,date:mk(d),control:'High',value:(15 + Math.random()*4).toFixed(2)});
+  }
+  saveStore(store);
+  alert('Demo data added. Login with admin/admin if you haven\'t already.');
+  refreshMeterLists();
+  refreshView();
+}
+
+/* On load */
+(function(){
+  showLogin();
+})();
+</script>
+</body>
+</html>
